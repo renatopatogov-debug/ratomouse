@@ -1,0 +1,126 @@
+//! Executável único: `megazord server`, `megazord client <ip>` ou `megazord inject-test`.
+
+#[cfg(windows)]
+mod remote;
+
+use megazord_net::make_hello;
+use megazord_protocol::{Capabilities, Edge, Message, ScreenInfo};
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        #[cfg(windows)]
+        Some("server") => {
+            let edge = match args.get(2).map(String::as_str) {
+                None | Some("right") | Some("direita") => Edge::Right,
+                Some("left") | Some("esquerda") => Edge::Left,
+                Some("top") | Some("cima") => Edge::Top,
+                Some("bottom") | Some("baixo") => Edge::Bottom,
+                Some(o) => anyhow::bail!("lado inválido: {o} (use left, right, top ou bottom)"),
+            };
+            remote::run_server(edge).await?
+        }
+        #[cfg(windows)]
+        Some("client") => {
+            let host = args.get(2).map(String::as_str).unwrap_or("127.0.0.1");
+            remote::run_client(host).await?
+        }
+        #[cfg(windows)]
+        Some("inject-test") => inject_test()?,
+        #[cfg(windows)]
+        Some("capture-test") => capture_test(args.get(2).map(String::as_str) == Some("--block"))?,
+        _ => println!(
+            "uso: megazord server [left|right|top|bottom] | client <ip> | inject-test | capture-test [--block]"
+        ),
+    }
+    Ok(())
+}
+
+/// Tarefa 1.2: imprime os eventos capturados. Com `--block`, suprime todos
+/// (mouse e teclado ficam mortos no PC). Saída: Ctrl+Alt+Pause, ou 20 s.
+#[cfg(windows)]
+fn capture_test(block: bool) -> anyhow::Result<()> {
+    use megazord_capture::{Capture, PlatformCapture};
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let blocking = Arc::new(AtomicBool::new(block));
+    let quit = Arc::new(AtomicBool::new(false));
+
+    let (b, q) = (blocking.clone(), quit.clone());
+    let mut cap = PlatformCapture::default().with_emergency(move || {
+        b.store(false, SeqCst);
+        q.store(true, SeqCst);
+    });
+    let b = blocking.clone();
+    cap.start(Box::new(move |ev| {
+        println!("{ev:?}");
+        b.load(SeqCst)
+    }))?;
+
+    println!(
+        "Capturando{} por até 20s. Emergência/saída: Ctrl+Alt+Pause.",
+        if block { " e BLOQUEANDO tudo" } else { "" }
+    );
+    let start = Instant::now();
+    while !quit.load(SeqCst) && start.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    cap.stop();
+    println!("captura encerrada.");
+    Ok(())
+}
+
+/// Tarefa 1.1: move o cursor em um quadrado, rola e digita "hello".
+/// Os scancodes digitam na janela em foco (abra o Bloco de Notas antes).
+#[cfg(windows)]
+fn inject_test() -> anyhow::Result<()> {
+    use megazord_inject::{Injector, PlatformInjector};
+    use megazord_protocol::InputEvent;
+    use std::{thread::sleep, time::Duration};
+
+    println!("Abra o Bloco de Notas e deixe em foco. Começando em 5 segundos...");
+    sleep(Duration::from_secs(5));
+
+    let mut inj = PlatformInjector::default();
+    let pause = || sleep(Duration::from_millis(8));
+
+    // Quadrado de 200px: direita, baixo, esquerda, cima (passos de 5px).
+    for (dx, dy) in [(5, 0), (0, 5), (-5, 0), (0, -5)] {
+        for _ in 0..40 {
+            inj.inject(&InputEvent::MouseMove { dx, dy })?;
+            pause();
+        }
+    }
+
+    inj.inject(&InputEvent::Scroll { dx: 0, dy: -120 })?;
+
+    // h e l l o (scancodes set 1)
+    for code in [0x23u32, 0x12, 0x26, 0x26, 0x18] {
+        inj.inject(&InputEvent::Key { code, pressed: true })?;
+        inj.inject(&InputEvent::Key { code, pressed: false })?;
+        sleep(Duration::from_millis(60));
+    }
+    println!("ok: cursor movido, scroll enviado e \"hello\" digitado.");
+    Ok(())
+}
+
+pub(crate) fn local_hello() -> Message {
+    let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "megazord".into());
+    let caps = Capabilities { real_cursor: true, keyboard: true, scroll: true, clipboard: false };
+    make_hello(name, screen_size(), caps)
+}
+
+#[cfg(windows)]
+pub(crate) fn screen_size() -> ScreenInfo {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    ScreenInfo { width: w as u32, height: h as u32 }
+}
+
+#[cfg(not(windows))]
+fn screen_size() -> ScreenInfo {
+    ScreenInfo { width: 0, height: 0 }
+}

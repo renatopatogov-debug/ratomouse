@@ -1,0 +1,341 @@
+//! Tarefa 1.4: passagem pela borda. O servidor (PC com mouse/teclado físicos)
+//! alterna o foco entre Local e Remoto; o cliente injeta o que recebe.
+//!
+//! Fluxo:
+//! 1. Foco local: o cursor empurra a borda do lado do cliente → `Enter` ao cliente,
+//!    cursor local estacionado no centro e todo input suprimido e encaminhado.
+//! 2. No cliente, o cursor empurra a borda de entrada → `Leave{pos}` ao servidor,
+//!    que devolve o foco e posiciona o cursor na borda correspondente.
+//! 3. Ctrl+Alt+Pause no servidor devolve o foco à força.
+
+use crate::{local_hello, screen_size};
+use anyhow::Result;
+use megazord_capture::{cursor_pos, warp_cursor, Capture, PlatformCapture};
+use megazord_inject::{Injector, PlatformInjector};
+use megazord_net::{client_handshake, recv, send, server_handshake, DEFAULT_PORT};
+use megazord_protocol::{Edge, InputEvent, Message, MouseButton};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+
+// ---------------------------------------------------------------------------
+// Geometria (pura, testável)
+// ---------------------------------------------------------------------------
+
+pub fn opposite(e: Edge) -> Edge {
+    match e {
+        Edge::Left => Edge::Right,
+        Edge::Right => Edge::Left,
+        Edge::Top => Edge::Bottom,
+        Edge::Bottom => Edge::Top,
+    }
+}
+
+/// O cursor já está na borda `edge` e o movimento `(dx, dy)` o empurra para fora?
+pub fn crosses(edge: Edge, x: i32, y: i32, dx: i32, dy: i32, w: i32, h: i32) -> bool {
+    match edge {
+        Edge::Left => x <= 0 && dx < 0,
+        Edge::Right => x >= w - 1 && dx > 0,
+        Edge::Top => y <= 0 && dy < 0,
+        Edge::Bottom => y >= h - 1 && dy > 0,
+    }
+}
+
+/// Posição normalizada (0.0..1.0) ao longo da borda.
+pub fn edge_pos(edge: Edge, x: i32, y: i32, w: i32, h: i32) -> f32 {
+    let (v, len) = match edge {
+        Edge::Left | Edge::Right => (y, h),
+        Edge::Top | Edge::Bottom => (x, w),
+    };
+    (v as f32 / (len - 1).max(1) as f32).clamp(0.0, 1.0)
+}
+
+/// Ponto (um pouco para dentro da tela) na borda `edge`, na posição normalizada `pos`.
+pub fn edge_point(edge: Edge, pos: f32, w: i32, h: i32) -> (i32, i32) {
+    let along = |len: i32| (pos.clamp(0.0, 1.0) * (len - 1) as f32) as i32;
+    match edge {
+        Edge::Left => (2, along(h)),
+        Edge::Right => (w - 3, along(h)),
+        Edge::Top => (along(w), 2),
+        Edge::Bottom => (along(w), h - 3),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Servidor
+// ---------------------------------------------------------------------------
+
+struct Shared {
+    remote: bool,
+    tx: Option<UnboundedSender<Message>>,
+    /// Lado da tela local onde o cliente está.
+    edge: Edge,
+    w: i32,
+    h: i32,
+}
+
+type SharedRef = Arc<Mutex<Shared>>;
+
+fn lock(s: &SharedRef) -> MutexGuard<'_, Shared> {
+    s.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Shared {
+    /// Devolve o foco ao local e posiciona o cursor na borda do cliente.
+    fn go_local(&mut self, pos: f32) {
+        self.remote = false;
+        let (x, y) = edge_point(self.edge, pos, self.w, self.h);
+        warp_cursor(x, y);
+    }
+}
+
+/// Roda na thread dos hooks: precisa ser rápido. Retorna `true` para suprimir.
+fn on_event(shared: &SharedRef, ev: &InputEvent) -> bool {
+    let mut s = lock(shared);
+    if !s.remote {
+        if let (Some(tx), InputEvent::MouseMove { dx, dy }) = (&s.tx, ev) {
+            let (x, y) = cursor_pos();
+            if crosses(s.edge, x, y, *dx, *dy, s.w, s.h) {
+                let enter = Message::Enter {
+                    edge: opposite(s.edge),
+                    pos: edge_pos(s.edge, x, y, s.w, s.h),
+                };
+                if tx.send(enter).is_ok() {
+                    s.remote = true;
+                    warp_cursor(s.w / 2, s.h / 2);
+                    println!("[servidor] foco → cliente");
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    match &s.tx {
+        Some(tx) if tx.send(Message::Input(ev.clone())).is_ok() => true,
+        _ => {
+            s.go_local(0.5); // cliente sumiu: não deixa o usuário preso
+            false
+        }
+    }
+}
+
+pub async fn run_server(edge: Edge) -> Result<()> {
+    let screen = screen_size();
+    let shared: SharedRef = Arc::new(Mutex::new(Shared {
+        remote: false,
+        tx: None,
+        edge,
+        w: screen.width as i32,
+        h: screen.height as i32,
+    }));
+
+    let (for_emergency, for_events) = (shared.clone(), shared.clone());
+    let mut cap = PlatformCapture::default().with_emergency(move || {
+        let mut s = lock(&for_emergency);
+        if s.remote {
+            if let Some(tx) = &s.tx {
+                let _ = tx.send(Message::Leave { pos: 0.5 });
+            }
+            s.go_local(0.5);
+            println!("[servidor] EMERGÊNCIA: foco devolvido ao local");
+        }
+    });
+    cap.start(Box::new(move |ev| on_event(&for_events, ev)))?;
+
+    let listener = TcpListener::bind(("0.0.0.0", DEFAULT_PORT)).await?;
+    println!(
+        "[servidor] porta {DEFAULT_PORT}, cliente à {edge:?}. Emergência: Ctrl+Alt+Pause."
+    );
+    let ours = local_hello();
+    loop {
+        let (mut stream, addr) = listener.accept().await?;
+        let _ = stream.set_nodelay(true);
+        match server_handshake(&mut stream, &ours).await {
+            Ok(peer) => {
+                println!("[servidor] {addr} conectou: {} {}x{}", peer.name, peer.screen.width, peer.screen.height);
+                let r = session(stream, &shared).await;
+                println!("[servidor] {} desconectou: {r}", peer.name);
+            }
+            Err(e) => println!("[servidor] handshake com {addr} falhou: {e:#}"),
+        }
+    }
+}
+
+/// Uma conexão ativa. Retorna o motivo do fim.
+async fn session(stream: TcpStream, shared: &SharedRef) -> String {
+    let (mut rd, mut wr) = stream.into_split();
+
+    // Leitura em task própria: `recv` não é seguro para cancelamento dentro de select!.
+    let (in_tx, mut in_rx) = unbounded_channel::<Message>();
+    let reader = tokio::spawn(async move {
+        while let Ok(m) = recv(&mut rd).await {
+            if in_tx.send(m).is_err() {
+                break;
+            }
+        }
+    });
+
+    let (out_tx, mut out_rx) = unbounded_channel::<Message>();
+    {
+        let mut s = lock(shared);
+        s.tx = Some(out_tx.clone());
+        s.remote = false;
+    }
+
+    let mut tick = tokio::time::interval(Duration::from_secs(2));
+    let mut last_rx = Instant::now();
+    let reason = loop {
+        tokio::select! {
+            Some(m) = out_rx.recv() => {
+                if let Err(e) = send(&mut wr, &m).await { break format!("erro ao enviar: {e}"); }
+            }
+            m = in_rx.recv() => match m {
+                None => break "conexão fechada".to_string(),
+                Some(Message::Leave { pos }) => {
+                    last_rx = Instant::now();
+                    let mut s = lock(shared);
+                    if s.remote {
+                        s.go_local(pos);
+                        println!("[servidor] foco → local");
+                    }
+                }
+                Some(_) => last_rx = Instant::now(),
+            },
+            _ = tick.tick() => {
+                if last_rx.elapsed() > Duration::from_secs(6) { break "sem resposta (timeout)".to_string(); }
+                if let Err(e) = send(&mut wr, &Message::Ping).await { break format!("erro ao enviar: {e}"); }
+            }
+        }
+    };
+
+    {
+        let mut s = lock(shared);
+        s.tx = None;
+        if s.remote {
+            s.go_local(0.5);
+        }
+    }
+    reader.abort();
+    reason
+}
+
+// ---------------------------------------------------------------------------
+// Cliente
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct Held {
+    keys: Vec<u32>,
+    buttons: Vec<MouseButton>,
+}
+
+impl Held {
+    fn track(&mut self, ev: &InputEvent) {
+        match *ev {
+            InputEvent::Key { code, pressed: true } if !self.keys.contains(&code) => self.keys.push(code),
+            InputEvent::Key { code, pressed: false } => self.keys.retain(|k| *k != code),
+            InputEvent::MouseButton { button, pressed: true } if !self.buttons.contains(&button) => {
+                self.buttons.push(button)
+            }
+            InputEvent::MouseButton { button, pressed: false } => self.buttons.retain(|b| *b != button),
+            _ => {}
+        }
+    }
+
+    /// Solta tudo que ficou pressionado (para não travar teclas ao trocar de foco).
+    fn release(&mut self, inj: &mut PlatformInjector) {
+        for code in self.keys.drain(..) {
+            let _ = inj.inject(&InputEvent::Key { code, pressed: false });
+        }
+        for button in self.buttons.drain(..) {
+            let _ = inj.inject(&InputEvent::MouseButton { button, pressed: false });
+        }
+    }
+}
+
+pub async fn run_client(host: &str) -> Result<()> {
+    println!("[cliente] conectando em {host}:{DEFAULT_PORT}...");
+    let mut stream = TcpStream::connect((host, DEFAULT_PORT)).await?;
+    let _ = stream.set_nodelay(true);
+    let peer = client_handshake(&mut stream, &local_hello()).await?;
+    println!("[cliente] conectado a {} {}x{}", peer.name, peer.screen.width, peer.screen.height);
+
+    let screen = screen_size();
+    let (w, h) = (screen.width as i32, screen.height as i32);
+    let mut inj = PlatformInjector::default();
+    let mut held = Held::default();
+    let mut active: Option<Edge> = None;
+
+    loop {
+        match recv(&mut stream).await? {
+            Message::Ping => send(&mut stream, &Message::Pong).await?,
+            Message::Enter { edge, pos } => {
+                held.release(&mut inj);
+                let (x, y) = edge_point(edge, pos, w, h);
+                warp_cursor(x, y);
+                active = Some(edge);
+                println!("[cliente] foco recebido ({edge:?}, {pos:.2})");
+            }
+            Message::Leave { .. } => {
+                held.release(&mut inj);
+                active = None;
+                println!("[cliente] foco devolvido pelo servidor");
+            }
+            Message::Input(ev) => {
+                let Some(edge) = active else { continue };
+                if let InputEvent::MouseMove { dx, dy } = ev {
+                    let (x, y) = cursor_pos();
+                    if crosses(edge, x, y, dx, dy, w, h) {
+                        held.release(&mut inj);
+                        active = None;
+                        send(&mut stream, &Message::Leave { pos: edge_pos(edge, x, y, w, h) }).await?;
+                        println!("[cliente] foco → servidor");
+                        continue;
+                    }
+                }
+                held.track(&ev);
+                if let Err(e) = inj.inject(&ev) {
+                    eprintln!("[cliente] injeção falhou: {e:#}");
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crossing_needs_edge_and_outward_motion() {
+        let (w, h) = (1366, 768);
+        assert!(crosses(Edge::Right, 1365, 300, 4, 0, w, h));
+        assert!(!crosses(Edge::Right, 1365, 300, -4, 0, w, h)); // voltando
+        assert!(!crosses(Edge::Right, 1000, 300, 4, 0, w, h)); // longe da borda
+        assert!(crosses(Edge::Left, 0, 10, -1, 0, w, h));
+        assert!(crosses(Edge::Top, 50, 0, 0, -2, w, h));
+        assert!(crosses(Edge::Bottom, 50, 767, 0, 2, w, h));
+    }
+
+    #[test]
+    fn edge_position_roundtrip() {
+        let (w, h) = (1366, 768);
+        assert_eq!(edge_pos(Edge::Right, 1365, 0, w, h), 0.0);
+        assert_eq!(edge_pos(Edge::Right, 1365, 767, w, h), 1.0);
+        let p = edge_pos(Edge::Right, 1365, 383, w, h);
+        assert!((p - 0.5).abs() < 0.01);
+        // Entrar no cliente (1920x1080) na mesma altura relativa:
+        let (x, y) = edge_point(Edge::Left, p, 1920, 1080);
+        assert_eq!(x, 2);
+        assert!((y - 540).abs() <= 2);
+        assert_eq!(edge_point(Edge::Right, 0.0, w, h), (w - 3, 0));
+    }
+
+    #[test]
+    fn opposite_edges() {
+        assert_eq!(opposite(Edge::Right), Edge::Left);
+        assert_eq!(opposite(Edge::Top), Edge::Bottom);
+    }
+}

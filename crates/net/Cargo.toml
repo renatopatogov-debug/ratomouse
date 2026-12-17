@@ -1,0 +1,9 @@
+[package]
+name = "megazord-net"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+megazord-protocol.workspace = true
+anyhow.workspace = true
+tokio.workspace = true

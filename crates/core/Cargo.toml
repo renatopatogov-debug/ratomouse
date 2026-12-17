@@ -1,0 +1,8 @@
+[package]
+name = "megazord-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+megazord-protocol.workspace = true
+serde.workspace = true

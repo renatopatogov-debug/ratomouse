@@ -1,0 +1,16 @@
+[package]
+name = "megazord-app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+megazord-protocol.workspace = true
+megazord-core.workspace = true
+megazord-capture.workspace = true
+megazord-inject.workspace = true
+megazord-net.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = ["Win32_UI_WindowsAndMessaging"] }
