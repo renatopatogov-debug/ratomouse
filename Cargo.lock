@@ -66,6 +66,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "megazord-capture",
+ "megazord-clipboard",
  "megazord-core",
  "megazord-inject",
  "megazord-net",
@@ -80,6 +81,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "megazord-protocol",
+ "windows",
+]
+
+[[package]]
+name = "megazord-clipboard"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
  "windows",
 ]
 

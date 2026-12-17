@@ -109,7 +109,7 @@ fn inject_test() -> anyhow::Result<()> {
 
 pub(crate) fn local_hello() -> Message {
     let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "megazord".into());
-    let caps = Capabilities { real_cursor: true, keyboard: true, scroll: true, clipboard: false };
+    let caps = Capabilities { real_cursor: true, keyboard: true, scroll: true, clipboard: true };
     make_hello(name, screen_size(), caps)
 }
 

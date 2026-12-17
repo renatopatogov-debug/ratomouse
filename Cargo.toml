@@ -17,3 +17,4 @@ megazord-core = { path = "crates/core" }
 megazord-capture = { path = "crates/capture" }
 megazord-inject = { path = "crates/inject" }
 megazord-net = { path = "crates/net" }
+megazord-clipboard = { path = "crates/clipboard" }

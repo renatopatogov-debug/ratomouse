@@ -9,6 +9,7 @@ megazord-core.workspace = true
 megazord-capture.workspace = true
 megazord-inject.workspace = true
 megazord-net.workspace = true
+megazord-clipboard.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
 
