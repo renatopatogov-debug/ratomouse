@@ -33,13 +33,9 @@ async fn main() -> anyhow::Result<()> {
         #[cfg(windows)]
         Some("client") => {
             let cfg = config::Config::load(&config_path)?;
-            let Some(host) = args.get(2).cloned().or_else(|| cfg.server_ip.clone()) else {
-                anyhow::bail!(
-                    "falta o IP do servidor: use `megazord client <ip>` ou `server_ip` em {}",
-                    config_path.display()
-                );
-            };
-            remote::run_client(&cfg, &host).await?
+            // Sem IP (argumento ou arquivo), o servidor é procurado na rede.
+            let host = args.get(2).cloned().or_else(|| cfg.server_ip.clone());
+            remote::run_client(&cfg, host.as_deref()).await?
         }
         #[cfg(windows)]
         Some("inject-test") => inject_test()?,

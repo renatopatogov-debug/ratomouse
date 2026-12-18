@@ -13,6 +13,7 @@ use crate::{local_hello, screen_size};
 use anyhow::Result;
 use megazord_capture::{cursor_pos, warp_cursor, Capture, PlatformCapture};
 use megazord_inject::{Injector, PlatformInjector};
+use megazord_net::discovery::{advertise, find_server};
 use megazord_net::{client_handshake, recv, send, server_handshake};
 use megazord_protocol::{Edge, InputEvent, Message, MouseButton};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -175,6 +176,17 @@ pub async fn run_server(cfg: &Config, edge: Edge) -> Result<()> {
         cfg.port
     );
     let ours = local_hello(cfg.name.as_deref());
+    // Sem mDNS o servidor continua funcionando; o cliente só precisa do IP.
+    let _advert = match &ours {
+        Message::Hello { name, .. } => match advertise(name, cfg.port) {
+            Ok(d) => Some(d),
+            Err(e) => {
+                println!("[servidor] descoberta automática indisponível: {e:#}");
+                None
+            }
+        },
+        _ => None,
+    };
     loop {
         let (mut stream, addr) = listener.accept().await?;
         let _ = stream.set_nodelay(true);
@@ -292,9 +304,25 @@ impl Held {
     }
 }
 
-pub async fn run_client(cfg: &Config, host: &str) -> Result<()> {
-    println!("[cliente] conectando em {host}:{}...", cfg.port);
-    let mut stream = TcpStream::connect((host, cfg.port)).await?;
+/// Conecta no IP informado ou, sem ele, no servidor anunciado na rede.
+async fn connect(cfg: &Config, host: Option<&str>) -> Result<TcpStream> {
+    if let Some(host) = host {
+        println!("[cliente] conectando em {host}:{}...", cfg.port);
+        return Ok(TcpStream::connect((host, cfg.port)).await?);
+    }
+    println!("[cliente] procurando o servidor na rede...");
+    let found = tokio::task::spawn_blocking(|| find_server(Duration::from_secs(10))).await??;
+    for addr in &found.addrs {
+        println!("[cliente] tentando {} em {addr}...", found.name);
+        if let Ok(Ok(s)) = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(addr)).await {
+            return Ok(s);
+        }
+    }
+    anyhow::bail!("encontrei {} mas não consegui conectar (firewall?)", found.name)
+}
+
+pub async fn run_client(cfg: &Config, host: Option<&str>) -> Result<()> {
+    let mut stream = connect(cfg, host).await?;
     let _ = stream.set_nodelay(true);
     let peer = client_handshake(&mut stream, &local_hello(cfg.name.as_deref())).await?;
     println!("[cliente] conectado a {} {}x{}", peer.name, peer.screen.width, peer.screen.height);

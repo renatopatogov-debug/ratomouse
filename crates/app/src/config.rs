@@ -20,7 +20,7 @@ pub const TEMPLATE: &str = r#"# Configuração do Megazord. Linhas com # são ig
 # Só no servidor: lado onde fica o outro PC: "left", "right", "top" ou "bottom".
 # client_side = "right"
 
-# Só no cliente: IP do PC servidor.
+# Só no cliente e opcional: IP do PC servidor. Sem ele, é procurado na rede.
 # server_ip = "192.168.0.10"
 "#;
 

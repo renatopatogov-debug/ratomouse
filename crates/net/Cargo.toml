@@ -7,3 +7,4 @@ edition.workspace = true
 megazord-protocol.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
+mdns-sd.workspace = true

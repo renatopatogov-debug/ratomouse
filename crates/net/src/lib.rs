@@ -1,6 +1,8 @@
 //! Transporte: mensagens com prefixo de tamanho sobre TCP.
 //! TODO: TLS, pareamento por código/QR, descoberta mDNS.
 
+pub mod discovery;
+
 use megazord_protocol::{decode, encode, Message};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
