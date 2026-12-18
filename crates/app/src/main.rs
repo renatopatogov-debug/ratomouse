@@ -1,5 +1,6 @@
 //! Executável único: `megazord server`, `megazord client <ip>` ou `megazord inject-test`.
 
+mod config;
 #[cfg(windows)]
 mod remote;
 
@@ -9,29 +10,43 @@ use megazord_protocol::{Capabilities, Edge, Message, ScreenInfo};
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    let config_path = config::default_path()?;
     match args.get(1).map(String::as_str) {
+        Some("config") => {
+            let created = config::init(&config_path)?;
+            let what = if created { "criado" } else { "já existe" };
+            println!("{what}: {}", config_path.display());
+        }
         #[cfg(windows)]
         Some("server") => {
+            let cfg = config::Config::load(&config_path)?;
             let edge = match args.get(2).map(String::as_str) {
-                None | Some("right") | Some("direita") => Edge::Right,
+                None => cfg.client_side,
+                Some("right") | Some("direita") => Edge::Right,
                 Some("left") | Some("esquerda") => Edge::Left,
                 Some("top") | Some("cima") => Edge::Top,
                 Some("bottom") | Some("baixo") => Edge::Bottom,
                 Some(o) => anyhow::bail!("lado inválido: {o} (use left, right, top ou bottom)"),
             };
-            remote::run_server(edge).await?
+            remote::run_server(&cfg, edge).await?
         }
         #[cfg(windows)]
         Some("client") => {
-            let host = args.get(2).map(String::as_str).unwrap_or("127.0.0.1");
-            remote::run_client(host).await?
+            let cfg = config::Config::load(&config_path)?;
+            let Some(host) = args.get(2).cloned().or_else(|| cfg.server_ip.clone()) else {
+                anyhow::bail!(
+                    "falta o IP do servidor: use `megazord client <ip>` ou `server_ip` em {}",
+                    config_path.display()
+                );
+            };
+            remote::run_client(&cfg, &host).await?
         }
         #[cfg(windows)]
         Some("inject-test") => inject_test()?,
         #[cfg(windows)]
         Some("capture-test") => capture_test(args.get(2).map(String::as_str) == Some("--block"))?,
         _ => println!(
-            "uso: megazord server [left|right|top|bottom] | client <ip> | inject-test | capture-test [--block]"
+            "uso: megazord config | server [left|right|top|bottom] | client [ip] | inject-test | capture-test [--block]"
         ),
     }
     Ok(())
@@ -107,8 +122,10 @@ fn inject_test() -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(crate) fn local_hello() -> Message {
-    let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "megazord".into());
+pub(crate) fn local_hello(name: Option<&str>) -> Message {
+    let name = name.map(str::to_string).unwrap_or_else(|| {
+        std::env::var("COMPUTERNAME").unwrap_or_else(|_| "megazord".into())
+    });
     let caps = Capabilities { real_cursor: true, keyboard: true, scroll: true, clipboard: true };
     make_hello(name, screen_size(), caps)
 }

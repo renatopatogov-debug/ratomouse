@@ -23,5 +23,6 @@ Compartilhamento de mouse/teclado entre 2 Windows + 1 Android (estilo Input Dire
    - [x] 1.6 Clipboard de texto, sincronizado na troca de foco (testado em 2 PCs)
 2. [ ] Descoberta, pareamento, serviço do Windows
    - [x] 2.0 Protocolo em JSON (testado em 2 PCs)
+   - [x] 2.1 Configuração em `megazord.toml` ao lado do executável (`megazord config`; testado em 2 PCs)
 3. [ ] Interface com mapa de monitores
 4. [ ] App Android (mensagem `Capabilities` + backends com fallback)

@@ -8,11 +8,12 @@
 //!    que devolve o foco e posiciona o cursor na borda correspondente.
 //! 3. Ctrl+Alt+Pause no servidor devolve o foco à força.
 
+use crate::config::Config;
 use crate::{local_hello, screen_size};
 use anyhow::Result;
 use megazord_capture::{cursor_pos, warp_cursor, Capture, PlatformCapture};
 use megazord_inject::{Injector, PlatformInjector};
-use megazord_net::{client_handshake, recv, send, server_handshake, DEFAULT_PORT};
+use megazord_net::{client_handshake, recv, send, server_handshake};
 use megazord_protocol::{Edge, InputEvent, Message, MouseButton};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -145,7 +146,7 @@ fn on_event(shared: &SharedRef, ev: &InputEvent) -> bool {
     }
 }
 
-pub async fn run_server(edge: Edge) -> Result<()> {
+pub async fn run_server(cfg: &Config, edge: Edge) -> Result<()> {
     let screen = screen_size();
     let shared: SharedRef = Arc::new(Mutex::new(Shared {
         remote: false,
@@ -168,11 +169,12 @@ pub async fn run_server(edge: Edge) -> Result<()> {
     });
     cap.start(Box::new(move |ev| on_event(&for_events, ev)))?;
 
-    let listener = TcpListener::bind(("0.0.0.0", DEFAULT_PORT)).await?;
+    let listener = TcpListener::bind(("0.0.0.0", cfg.port)).await?;
     println!(
-        "[servidor] porta {DEFAULT_PORT}, cliente à {edge:?}. Emergência: Ctrl+Alt+Pause."
+        "[servidor] porta {}, cliente à {edge:?}. Emergência: Ctrl+Alt+Pause.",
+        cfg.port
     );
-    let ours = local_hello();
+    let ours = local_hello(cfg.name.as_deref());
     loop {
         let (mut stream, addr) = listener.accept().await?;
         let _ = stream.set_nodelay(true);
@@ -290,11 +292,11 @@ impl Held {
     }
 }
 
-pub async fn run_client(host: &str) -> Result<()> {
-    println!("[cliente] conectando em {host}:{DEFAULT_PORT}...");
-    let mut stream = TcpStream::connect((host, DEFAULT_PORT)).await?;
+pub async fn run_client(cfg: &Config, host: &str) -> Result<()> {
+    println!("[cliente] conectando em {host}:{}...", cfg.port);
+    let mut stream = TcpStream::connect((host, cfg.port)).await?;
     let _ = stream.set_nodelay(true);
-    let peer = client_handshake(&mut stream, &local_hello()).await?;
+    let peer = client_handshake(&mut stream, &local_hello(cfg.name.as_deref())).await?;
     println!("[cliente] conectado a {} {}x{}", peer.name, peer.screen.width, peer.screen.height);
 
     let screen = screen_size();

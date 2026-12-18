@@ -11,6 +11,8 @@ megazord-inject.workspace = true
 megazord-net.workspace = true
 megazord-clipboard.workspace = true
 anyhow.workspace = true
+serde.workspace = true
+toml.workspace = true
 tokio.workspace = true
 
 [target.'cfg(windows)'.dependencies]
