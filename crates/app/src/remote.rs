@@ -14,6 +14,7 @@ use anyhow::Result;
 use megazord_capture::{cursor_pos, warp_cursor, Capture, PlatformCapture};
 use megazord_inject::{Injector, PlatformInjector};
 use megazord_net::discovery::{advertise, find_server};
+use megazord_net::secure::{self, Acceptor, SecureStream};
 use megazord_net::{client_handshake, recv, send, server_handshake};
 use megazord_protocol::{Edge, InputEvent, Message, MouseButton};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -147,7 +148,8 @@ fn on_event(shared: &SharedRef, ev: &InputEvent) -> bool {
     }
 }
 
-pub async fn run_server(cfg: &Config, edge: Edge) -> Result<()> {
+pub async fn run_server(cfg: &Config, edge: Edge, code: &str) -> Result<()> {
+    let acceptor = Acceptor::new(code)?;
     let screen = screen_size();
     let shared: SharedRef = Arc::new(Mutex::new(Shared {
         remote: false,
@@ -188,8 +190,15 @@ pub async fn run_server(cfg: &Config, edge: Edge) -> Result<()> {
         _ => None,
     };
     loop {
-        let (mut stream, addr) = listener.accept().await?;
-        let _ = stream.set_nodelay(true);
+        let (tcp, addr) = listener.accept().await?;
+        let _ = tcp.set_nodelay(true);
+        let mut stream = match acceptor.accept(tcp).await {
+            Ok(s) => s,
+            Err(e) => {
+                println!("[servidor] {addr} recusado: {e:#}");
+                continue;
+            }
+        };
         match server_handshake(&mut stream, &ours).await {
             Ok(peer) => {
                 println!("[servidor] {addr} conectou: {} {}x{}", peer.name, peer.screen.width, peer.screen.height);
@@ -202,8 +211,8 @@ pub async fn run_server(cfg: &Config, edge: Edge) -> Result<()> {
 }
 
 /// Uma conexão ativa. Retorna o motivo do fim.
-async fn session(stream: TcpStream, shared: &SharedRef) -> String {
-    let (mut rd, mut wr) = stream.into_split();
+async fn session(stream: SecureStream, shared: &SharedRef) -> String {
+    let (mut rd, mut wr) = tokio::io::split(stream);
 
     // Leitura em task própria: `recv` não é seguro para cancelamento dentro de select!.
     let (in_tx, mut in_rx) = unbounded_channel::<Message>();
@@ -321,9 +330,10 @@ async fn connect(cfg: &Config, host: Option<&str>) -> Result<TcpStream> {
     anyhow::bail!("encontrei {} mas não consegui conectar (firewall?)", found.name)
 }
 
-pub async fn run_client(cfg: &Config, host: Option<&str>) -> Result<()> {
-    let mut stream = connect(cfg, host).await?;
-    let _ = stream.set_nodelay(true);
+pub async fn run_client(cfg: &Config, host: Option<&str>, code: &str) -> Result<()> {
+    let tcp = connect(cfg, host).await?;
+    let _ = tcp.set_nodelay(true);
+    let mut stream = secure::connect(tcp, code).await?;
     let peer = client_handshake(&mut stream, &local_hello(cfg.name.as_deref())).await?;
     println!("[cliente] conectado a {} {}x{}", peer.name, peer.screen.width, peer.screen.height);
 

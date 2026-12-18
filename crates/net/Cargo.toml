@@ -8,3 +8,6 @@ megazord-protocol.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
 mdns-sd.workspace = true
+tokio-rustls.workspace = true
+rcgen.workspace = true
+ring.workspace = true

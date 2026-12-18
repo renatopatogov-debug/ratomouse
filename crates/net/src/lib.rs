@@ -2,6 +2,7 @@
 //! TODO: TLS, pareamento por código/QR, descoberta mDNS.
 
 pub mod discovery;
+pub mod secure;
 
 use megazord_protocol::{decode, encode, Message};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -14,6 +15,7 @@ pub async fn send<W: AsyncWrite + Unpin>(stream: &mut W, msg: &Message) -> anyho
     let bytes = encode(msg)?;
     stream.write_u32(bytes.len() as u32).await?;
     stream.write_all(&bytes).await?;
+    stream.flush().await?;
     Ok(())
 }
 
@@ -45,7 +47,7 @@ pub fn make_hello(name: impl Into<String>, screen: ScreenInfo, caps: Capabilitie
     Message::Hello { version: PROTOCOL_VERSION, name: name.into(), screen, caps }
 }
 
-async fn recv_hello(stream: &mut TcpStream) -> anyhow::Result<Peer> {
+async fn recv_hello<S: AsyncRead + Unpin>(stream: &mut S) -> anyhow::Result<Peer> {
     match timeout(Duration::from_secs(5), recv(stream)).await?? {
         Message::Hello { version, name, screen, caps } => {
             anyhow::ensure!(
@@ -59,14 +61,14 @@ async fn recv_hello(stream: &mut TcpStream) -> anyhow::Result<Peer> {
 }
 
 /// Lado que aceitou a conexão (servidor): lê o Hello do cliente e responde o seu.
-pub async fn server_handshake(stream: &mut TcpStream, ours: &Message) -> anyhow::Result<Peer> {
+pub async fn server_handshake<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, ours: &Message) -> anyhow::Result<Peer> {
     let peer = recv_hello(stream).await?;
     send(stream, ours).await?;
     Ok(peer)
 }
 
 /// Lado que conectou (cliente): envia o Hello e lê o do servidor.
-pub async fn client_handshake(stream: &mut TcpStream, ours: &Message) -> anyhow::Result<Peer> {
+pub async fn client_handshake<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, ours: &Message) -> anyhow::Result<Peer> {
     send(stream, ours).await?;
     recv_hello(stream).await
 }
@@ -74,8 +76,8 @@ pub async fn client_handshake(stream: &mut TcpStream, ours: &Message) -> anyhow:
 /// Servidor: envia `Ping` a cada `interval` e mede o tempo até o `Pong`.
 /// Retorna erro se o cliente cair ou não responder em 5 s.
 /// `count = None` roda para sempre.
-pub async fn run_pings(
-    stream: &mut TcpStream,
+pub async fn run_pings<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
     interval: Duration,
     count: Option<u32>,
     mut on_rtt: impl FnMut(Duration),
@@ -95,7 +97,7 @@ pub async fn run_pings(
 }
 
 /// Cliente: responde `Ping` com `Pong` até a conexão fechar.
-pub async fn answer_pings(stream: &mut TcpStream) -> anyhow::Result<()> {
+pub async fn answer_pings<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) -> anyhow::Result<()> {
     loop {
         match recv(stream).await? {
             Message::Ping => send(stream, &Message::Pong).await?,

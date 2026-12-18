@@ -24,6 +24,7 @@ Risco: o UAC e os apps elevados bloqueiam a injeção. Isso é resolvido na etap
 - Arquivo de configuração (layout, nome, porta).
 - Descoberta automática por mDNS.
 - Pareamento por código ou QR, e TLS.
+- Copiar e colar arquivos (só depois do TLS): em pedaços, numa conexão separada para não travar o mouse, com progresso. Arrastar e soltar entre telas fica para depois da etapa 3.
 - Serviço do Windows (funciona na tela de login e com UAC).
 - Reconexão automática.
 

@@ -25,5 +25,7 @@ Compartilhamento de mouse/teclado entre 2 Windows + 1 Android (estilo Input Dire
    - [x] 2.0 Protocolo em JSON (testado em 2 PCs)
    - [x] 2.1 Configuração em `megazord.toml` ao lado do executável (`megazord config`; testado em 2 PCs)
    - [x] 2.2 Descoberta automática por mDNS (testada em 2 PCs)
+   - [x] 2.3 TLS com pareamento por código (`megazord pair`; testado em 2 PCs)
+   - [ ] 2.4 Copiar e colar arquivos (depois do TLS; arrastar e soltar fica para depois da etapa 3)
 3. [ ] Interface com mapa de monitores
 4. [ ] App Android (mensagem `Capabilities` + backends com fallback)

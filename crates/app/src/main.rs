@@ -1,6 +1,7 @@
 //! Executável único: `megazord server`, `megazord client <ip>` ou `megazord inject-test`.
 
 mod config;
+mod pairing;
 #[cfg(windows)]
 mod remote;
 
@@ -17,6 +18,13 @@ async fn main() -> anyhow::Result<()> {
             let what = if created { "criado" } else { "já existe" };
             println!("{what}: {}", config_path.display());
         }
+        Some("pair") => match args.get(2..).map(|a| a.join(" ")) {
+            Some(code) if !code.is_empty() => {
+                pairing::save(&code)?;
+                println!("pareado: código salvo em {}", pairing::path()?.display());
+            }
+            _ => println!("código deste PC: {}\nNo outro PC: megazord pair <código>", pairing::load_or_create()?),
+        },
         #[cfg(windows)]
         Some("server") => {
             let cfg = config::Config::load(&config_path)?;
@@ -28,21 +36,24 @@ async fn main() -> anyhow::Result<()> {
                 Some("bottom") | Some("baixo") => Edge::Bottom,
                 Some(o) => anyhow::bail!("lado inválido: {o} (use left, right, top ou bottom)"),
             };
-            remote::run_server(&cfg, edge).await?
+            let code = pairing::load_or_create()?;
+            println!("[servidor] código de pareamento: {code}");
+            remote::run_server(&cfg, edge, &code).await?
         }
         #[cfg(windows)]
         Some("client") => {
             let cfg = config::Config::load(&config_path)?;
             // Sem IP (argumento ou arquivo), o servidor é procurado na rede.
             let host = args.get(2).cloned().or_else(|| cfg.server_ip.clone());
-            remote::run_client(&cfg, host.as_deref()).await?
+            let code = pairing::load()?;
+            remote::run_client(&cfg, host.as_deref(), &code).await?
         }
         #[cfg(windows)]
         Some("inject-test") => inject_test()?,
         #[cfg(windows)]
         Some("capture-test") => capture_test(args.get(2).map(String::as_str) == Some("--block"))?,
         _ => println!(
-            "uso: megazord config | server [left|right|top|bottom] | client [ip] | inject-test | capture-test [--block]"
+            "uso: megazord config | pair [código] | server [left|right|top|bottom] | client [ip] | inject-test | capture-test [--block]"
         ),
     }
     Ok(())
