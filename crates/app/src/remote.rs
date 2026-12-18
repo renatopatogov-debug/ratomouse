@@ -137,7 +137,7 @@ fn on_event(shared: &SharedRef, ev: &InputEvent) -> bool {
         return false;
     }
     match &s.tx {
-        Some(tx) if tx.send(Message::Input(ev.clone())).is_ok() => true,
+        Some(tx) if tx.send(Message::Input { event: ev.clone() }).is_ok() => true,
         _ => {
             s.go_local(0.5); // cliente sumiu: não deixa o usuário preso
             false
@@ -217,7 +217,7 @@ async fn session(stream: TcpStream, shared: &SharedRef) -> String {
                 // Antes de dar o foco ao cliente, manda o clipboard se mudou.
                 if matches!(m, Message::Enter { .. }) {
                     if let Some(t) = clip_changed(&mut last_clip).await {
-                        let _ = send(&mut wr, &Message::Clipboard(t)).await;
+                        let _ = send(&mut wr, &Message::Clipboard { text: t }).await;
                     }
                 }
                 if let Err(e) = send(&mut wr, &m).await { break format!("erro ao enviar: {e}"); }
@@ -232,7 +232,7 @@ async fn session(stream: TcpStream, shared: &SharedRef) -> String {
                         println!("[servidor] foco → local");
                     }
                 }
-                Some(Message::Clipboard(t)) => {
+                Some(Message::Clipboard { text: t }) => {
                     last_rx = Instant::now();
                     clip_apply(t, &mut last_clip).await;
                 }
@@ -319,8 +319,8 @@ pub async fn run_client(host: &str) -> Result<()> {
                 active = None;
                 println!("[cliente] foco devolvido pelo servidor");
             }
-            Message::Clipboard(t) => clip_apply(t, &mut last_clip).await,
-            Message::Input(ev) => {
+            Message::Clipboard { text: t } => clip_apply(t, &mut last_clip).await,
+            Message::Input { event: ev } => {
                 let Some(edge) = active else { continue };
                 if let InputEvent::MouseMove { dx, dy } = ev {
                     let (x, y) = cursor_pos();
@@ -328,7 +328,7 @@ pub async fn run_client(host: &str) -> Result<()> {
                         held.release(&mut inj);
                         active = None;
                         if let Some(t) = clip_changed(&mut last_clip).await {
-                            send(&mut stream, &Message::Clipboard(t)).await?;
+                            send(&mut stream, &Message::Clipboard { text: t }).await?;
                         }
                         send(&mut stream, &Message::Leave { pos: edge_pos(edge, x, y, w, h) }).await?;
                         println!("[cliente] foco → servidor");

@@ -41,7 +41,7 @@ Risco: o UAC e os apps elevados bloqueiam a injeção. Isso é resolvido na etap
 | 4.5 | O Android passa a ser mais um destino do layout |
 | 4.6 | (Opcional) BT HID com o PC como host |
 
-Decisão pendente: como compartilhar o protocolo com o Kotlin. As opções são reimplementar a serialização, ou migrar para um formato simples como Protobuf/CBOR em vez de `bincode`. Decidir antes da etapa 4, de preferência na etapa 2.
+Decisão tomada (2.0): o protocolo usa **JSON com o discriminador `"type"`** (serde `tag = "type"`, snake_case), que mapeia direto para classes `sealed` do Kotlin. O formato é congelado pelo teste `wire_format_is_stable`.
 
 ## Ordem de trabalho
 Uma tarefa por vez, sempre com teste. Começamos pela 1.1.

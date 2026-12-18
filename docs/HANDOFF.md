@@ -66,7 +66,7 @@ Crates externos: `serde`, `bincode 1.3`, `tokio`, `anyhow`, `thiserror`, `window
 - **Cursor no servidor ao estar em foco remoto:** travar/esconder o cursor local e enviar deltas relativos.
 - **Nunca deixar o usuário preso no remoto:** a hotkey de emergência (1.5) é obrigatória antes de testar a captura com supressão.
 - **UAC / apps elevados** bloqueiam a injeção; a solução é o serviço do Windows (etapa 2).
-- **Decisão pendente:** o formato do protocolo. `bincode` é específico de Rust; para o Kotlin considere CBOR ou Protobuf. Decidir na etapa 2, antes de fazer o app Android.
+- **Protocolo (decidido em 2.0):** JSON com `"type"` em snake_case (antes era `bincode`). Não mude os nomes sem atualizar o teste `wire_format_is_stable`; o Android depende deles.
 - Android sem root: Shizuku exige ativar depuração sem fio e reativar após reiniciar o celular. Samsung (One UI) costuma aceitar bem.
 
 ## 8. Como trabalhar
