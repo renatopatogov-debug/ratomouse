@@ -9,6 +9,7 @@
 //! 3. Ctrl+Alt+Pause no servidor devolve o foco à força.
 
 use crate::config::Config;
+use crate::files::ClipSync;
 use crate::{local_hello, screen_size};
 use anyhow::Result;
 use megazord_capture::{cursor_pos, warp_cursor, Capture, PlatformCapture};
@@ -63,31 +64,6 @@ pub fn edge_point(edge: Edge, pos: f32, w: i32, h: i32) -> (i32, i32) {
         Edge::Top => (along(w), 2),
         Edge::Bottom => (along(w), h - 3),
     }
-}
-
-// ---------------------------------------------------------------------------
-// Clipboard (sincronizado na troca de foco, só texto)
-// ---------------------------------------------------------------------------
-
-const MAX_CLIP: usize = 512 * 1024;
-
-/// Texto do clipboard local se mudou desde a última sincronização.
-async fn clip_changed(last: &mut Option<String>) -> Option<String> {
-    let t = tokio::task::spawn_blocking(megazord_clipboard::get_text).await.ok()??;
-    if t.is_empty() || t.len() > MAX_CLIP || last.as_deref() == Some(t.as_str()) {
-        return None;
-    }
-    *last = Some(t.clone());
-    Some(t)
-}
-
-/// Aplica no clipboard local um texto recebido do outro PC.
-async fn clip_apply(text: String, last: &mut Option<String>) {
-    if text.len() > MAX_CLIP {
-        return;
-    }
-    *last = Some(text.clone());
-    let _ = tokio::task::spawn_blocking(move || megazord_clipboard::set_text(&text)).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -233,14 +209,16 @@ async fn session(stream: SecureStream, shared: &SharedRef) -> String {
 
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     let mut last_rx = Instant::now();
-    let mut last_clip: Option<String> = None;
+    let mut clip = ClipSync::new();
     let reason = loop {
+        // `biased`: mouse e teclado passam na frente dos pedaços de arquivo.
         tokio::select! {
+            biased;
             Some(m) = out_rx.recv() => {
                 // Antes de dar o foco ao cliente, manda o clipboard se mudou.
                 if matches!(m, Message::Enter { .. }) {
-                    if let Some(t) = clip_changed(&mut last_clip).await {
-                        let _ = send(&mut wr, &Message::Clipboard { text: t }).await;
+                    for c in clip.local_changed().await {
+                        let _ = send(&mut wr, &c).await;
                     }
                 }
                 if let Err(e) = send(&mut wr, &m).await { break format!("erro ao enviar: {e}"); }
@@ -255,15 +233,19 @@ async fn session(stream: SecureStream, shared: &SharedRef) -> String {
                         println!("[servidor] foco → local");
                     }
                 }
-                Some(Message::Clipboard { text: t }) => {
+                Some(other) => {
                     last_rx = Instant::now();
-                    clip_apply(t, &mut last_clip).await;
+                    clip.receive(other).await;
                 }
-                Some(_) => last_rx = Instant::now(),
             },
             _ = tick.tick() => {
                 if last_rx.elapsed() > Duration::from_secs(6) { break "sem resposta (timeout)".to_string(); }
                 if let Err(e) = send(&mut wr, &Message::Ping).await { break format!("erro ao enviar: {e}"); }
+            }
+            _ = std::future::ready(()), if clip.sending() => {
+                if let Some(m) = clip.next_chunk() {
+                    if let Err(e) = send(&mut wr, &m).await { break format!("erro ao enviar: {e}"); }
+                }
             }
         }
     };
@@ -342,10 +324,33 @@ pub async fn run_client(cfg: &Config, host: Option<&str>, code: &str) -> Result<
     let mut inj = PlatformInjector::default();
     let mut held = Held::default();
     let mut active: Option<Edge> = None;
-    let mut last_clip: Option<String> = None;
+    let mut clip = ClipSync::new();
+
+    // Leitura em task própria, para receber enquanto envia arquivos.
+    let (mut rd, mut stream) = tokio::io::split(stream);
+    let (in_tx, mut in_rx) = unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let m = recv(&mut rd).await;
+            let end = m.is_err();
+            if in_tx.send(m).is_err() || end {
+                break;
+            }
+        }
+    });
 
     loop {
-        match recv(&mut stream).await? {
+        let message = tokio::select! {
+            biased;
+            m = in_rx.recv() => m.ok_or_else(|| anyhow::anyhow!("conexão fechada"))??,
+            _ = std::future::ready(()), if clip.sending() => {
+                if let Some(m) = clip.next_chunk() {
+                    send(&mut stream, &m).await?;
+                }
+                continue;
+            }
+        };
+        match message {
             Message::Ping => send(&mut stream, &Message::Pong).await?,
             Message::Enter { edge, pos } => {
                 held.release(&mut inj);
@@ -359,7 +364,6 @@ pub async fn run_client(cfg: &Config, host: Option<&str>, code: &str) -> Result<
                 active = None;
                 println!("[cliente] foco devolvido pelo servidor");
             }
-            Message::Clipboard { text: t } => clip_apply(t, &mut last_clip).await,
             Message::Input { event: ev } => {
                 let Some(edge) = active else { continue };
                 if let InputEvent::MouseMove { dx, dy } = ev {
@@ -367,8 +371,8 @@ pub async fn run_client(cfg: &Config, host: Option<&str>, code: &str) -> Result<
                     if crosses(edge, x, y, dx, dy, w, h) {
                         held.release(&mut inj);
                         active = None;
-                        if let Some(t) = clip_changed(&mut last_clip).await {
-                            send(&mut stream, &Message::Clipboard { text: t }).await?;
+                        for c in clip.local_changed().await {
+                            send(&mut stream, &c).await?;
                         }
                         send(&mut stream, &Message::Leave { pos: edge_pos(edge, x, y, w, h) }).await?;
                         println!("[cliente] foco → servidor");
@@ -380,7 +384,7 @@ pub async fn run_client(cfg: &Config, host: Option<&str>, code: &str) -> Result<
                     eprintln!("[cliente] injeção falhou: {e:#}");
                 }
             }
-            _ => {}
+            other => clip.receive(other).await,
         }
     }
 }

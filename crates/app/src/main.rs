@@ -1,6 +1,8 @@
 //! Executável único: `megazord server`, `megazord client <ip>` ou `megazord inject-test`.
 
 mod config;
+#[cfg(windows)]
+mod files;
 mod pairing;
 #[cfg(windows)]
 mod remote;

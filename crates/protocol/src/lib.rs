@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -70,6 +70,14 @@ pub enum Message {
     Leave { pos: f32 },
     Input { event: InputEvent },
     Clipboard { text: String },
+    /// Início de um envio de arquivos; `total` é o tamanho somado em bytes.
+    FilesBegin { total: u64 },
+    /// Novo arquivo ou pasta. `path` é relativo e separado por `/`.
+    FileEntry { path: String, dir: bool },
+    /// Pedaço (base64) do arquivo aberto pelo último `FileEntry`.
+    FileData { data: String },
+    FilesEnd,
+    FilesCancel,
     Ping,
     Pong,
 }
@@ -131,7 +139,7 @@ mod tests {
         };
         assert_eq!(
             json(&hello),
-            r#"{"type":"hello","version":1,"name":"pc","screen":{"width":1920,"height":1080},"caps":{"real_cursor":true,"keyboard":true,"scroll":true,"clipboard":false}}"#
+            r#"{"type":"hello","version":2,"name":"pc","screen":{"width":1920,"height":1080},"caps":{"real_cursor":true,"keyboard":true,"scroll":true,"clipboard":false}}"#
         );
     }
 }
